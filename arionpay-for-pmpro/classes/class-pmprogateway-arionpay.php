@@ -282,7 +282,9 @@ class PMProGateway_arionpay extends PMProGateway {
 		}
 
 		$invoice = $event['data']['invoice'];
-		if ( \ArionPay\Webhook::isTestEvent( $event ) ) {
+		// "Send test webhook" events (ids evt_test_... and inv_test_...) never touch an order. Not the top-level "test"
+		// flag: since ArionPay 2.0.78 real events of test invoices carry it too, and in the sandbox those still complete it.
+		if ( 0 === strpos( (string) $event['id'], 'evt_test_' ) || 0 === strpos( (string) ( isset( $invoice['id'] ) ? $invoice['id'] : '' ), 'inv_test_' ) ) {
 			self::log( 'test', 'Verified ArionPay test webhook received (' . $event['type'] . '). Nothing changed.' );
 			self::respond( 200, array( 'received' => true, 'test' => true ) );
 		}
@@ -334,6 +336,13 @@ class PMProGateway_arionpay extends PMProGateway {
 		$order = new MemberOrder( (int) $order_id );
 		$meta  = isset( $invoice['metadata'] ) && is_array( $invoice['metadata'] ) ? $invoice['metadata'] : array();
 		$paid  = is_numeric( $invoice['amountFiat'] ) ? self::money( $invoice['amountFiat'] ) : '';
+
+		// Anyone can pay a test invoice with pretend money on its checkout page: in live mode it never gives a
+		// membership, even for an order made while the site was still in the sandbox.
+		if ( ! empty( $invoice['test'] ) && 'live' === (string) get_option( 'pmpro_gateway_environment' ) ) {
+			self::note_once( $order->id, 'test-in-live-' . $invoice['id'], sprintf( /* translators: %s: ArionPay invoice id */ __( 'ArionPay invoice %s is a TEST invoice (paid with pretend money, no real payment). This site is now in live mode, so the membership was NOT given.', 'arionpay-for-pmpro' ), $invoice['id'] ) );
+			return 'test_in_live';
+		}
 
 		// The paid invoice must be exactly the one this order asked for: its amount and currency.
 		if ( empty( $meta['pmpro_order_code'] ) || (string) $order->code !== (string) $meta['pmpro_order_code']
@@ -426,6 +435,7 @@ class PMProGateway_arionpay extends PMProGateway {
 			'duplicate'    => __( 'Already completed.', 'arionpay-for-pmpro' ),
 			'already_done' => __( 'The order was already completed by another payment. See the order notes.', 'arionpay-for-pmpro' ),
 			'mismatch'     => __( 'The paid amount or currency does not match this order. See the order notes.', 'arionpay-for-pmpro' ),
+			'test_in_live' => __( 'This is a test invoice (pretend money) and the site is now in live mode, so the order was not completed.', 'arionpay-for-pmpro' ),
 			'not_waiting'  => __( 'The order is no longer waiting for payment. See the order notes.', 'arionpay-for-pmpro' ),
 			'locked'       => __( 'The order is being completed right now. Reload in a moment.', 'arionpay-for-pmpro' ),
 			'error'        => __( 'The membership could not be given. See the order notes.', 'arionpay-for-pmpro' ),
